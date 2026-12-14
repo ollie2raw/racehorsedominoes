@@ -12,6 +12,7 @@ import {
   getRoom,
   getRoomLegalMoves,
   getRoomCanDraw,
+  getVisibleGameState,
 } from "./rooms";
 
 const app = express();
@@ -21,11 +22,19 @@ app.get("/health", (_, res) => {
   res.json({ ok: true });
 });
 
-const server = http.createServer(app);
+export const server = http.createServer(app);
 
-const io = new Server(server, {
+export const io = new Server(server, {
   cors: { origin: "*" },
 });
+
+type Ack = ((response: unknown) => void) | undefined;
+
+function sendAck(cb: Ack, response: unknown): void {
+  if (typeof cb === "function") {
+    cb(response);
+  }
+}
 
 /**
  * Send state update to all players in a room.
@@ -46,6 +55,7 @@ function broadcastStateUpdate(roomCode: string) {
     if (socket) {
       const legalMoves = getRoomLegalMoves(roomCode, socketId);
       const canDraw = getRoomCanDraw(roomCode, socketId);
+      const state = getVisibleGameState(roomCode, socketId);
 
       // DEBUG: Log legal moves info
       const branchMoves = legalMoves.filter(
@@ -57,7 +67,7 @@ function broadcastStateUpdate(roomCode: string) {
       );
 
       socket.emit("state:update", {
-        state: room.state,
+        state,
         legalMoves,
         canDraw,
       });
@@ -74,11 +84,11 @@ io.on("connection", (socket: Socket) => {
       const room = createRoom(socket.id, config ?? {});
       socket.join(room.code);
       console.log(`[room:create] created room=${room.code}, players=${room.players.length}`);
-      cb({ ok: true, roomCode: room.code, you: socket.id, players: room.players });
+      sendAck(cb, { ok: true, roomCode: room.code, you: socket.id, players: room.players });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "unknown error";
       console.log(`[room:create] ERROR: ${message}`);
-      cb({ ok: false, error: message });
+      sendAck(cb, { ok: false, error: message });
     }
   });
 
@@ -90,11 +100,17 @@ io.on("connection", (socket: Socket) => {
       socket.join(room.code);
       io.to(room.code).emit("room:update", { players: room.players });
       console.log(`[room:join] joined room=${room.code}, players=${room.players.length}`);
-      cb({ ok: true, roomCode: room.code, you: socket.id, players: room.players, state: room.state });
+      sendAck(cb, {
+        ok: true,
+        roomCode: room.code,
+        you: socket.id,
+        players: room.players,
+        state: room.state ? getVisibleGameState(room.code, socket.id) : null,
+      });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "unknown error";
       console.log(`[room:join] ERROR: ${message}`);
-      cb({ ok: false, error: message });
+      sendAck(cb, { ok: false, error: message });
     }
   });
 
@@ -102,14 +118,14 @@ io.on("connection", (socket: Socket) => {
     const roomCode = String(code).trim().toUpperCase();
     console.log(`[game:start] socket=${socket.id}, code=${roomCode}`);
     try {
-      const room = startGame(roomCode);
+      const room = startGame(roomCode, socket.id);
       console.log(`[game:start] game started, handNumber=${room.state?.handNumber}, handOver=${room.state?.handOver}`);
       broadcastStateUpdate(room.code);
-      cb({ ok: true });
+      sendAck(cb, { ok: true });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "unknown error";
       console.log(`[game:start] ERROR: ${message}`);
-      cb({ ok: false, error: message });
+      sendAck(cb, { ok: false, error: message });
     }
   });
 
@@ -119,11 +135,11 @@ io.on("connection", (socket: Socket) => {
     try {
       const room = act(roomCode, socket.id, action);
       broadcastStateUpdate(room.code);
-      cb({ ok: true });
+      sendAck(cb, { ok: true });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "unknown error";
       console.log(`[game:action] ERROR: ${message}`);
-      cb({ ok: false, error: message });
+      sendAck(cb, { ok: false, error: message });
     }
   });
 
@@ -131,14 +147,14 @@ io.on("connection", (socket: Socket) => {
     const roomCode = String(code).trim().toUpperCase();
     console.log(`[hand:next] socket=${socket.id}, code=${roomCode}`);
     try {
-      const room = nextHand(roomCode);
+      const room = nextHand(roomCode, socket.id);
       console.log(`[hand:next] new hand started, handNumber=${room.state?.handNumber}`);
       broadcastStateUpdate(room.code);
-      cb({ ok: true });
+      sendAck(cb, { ok: true });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "unknown error";
       console.log(`[hand:next] ERROR: ${message}`);
-      cb({ ok: false, error: message });
+      sendAck(cb, { ok: false, error: message });
     }
   });
 
@@ -149,6 +165,8 @@ io.on("connection", (socket: Socket) => {
 
 const PORT = 3001;
 
-server.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`Server running at http://localhost:${PORT}`);
+  });
+}
