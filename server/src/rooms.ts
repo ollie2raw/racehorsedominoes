@@ -1,4 +1,13 @@
-import { GameState, Config, PlacementPosition, Move } from "./game/types";
+import {
+  GameState,
+  Config,
+  DEFAULT_CONFIG,
+  PlacementPosition,
+  Move,
+  PlayerState,
+  Tile,
+  totalTilesInSet,
+} from "./game/types";
 import {
   createInitialState,
   startNewHand,
@@ -15,10 +24,85 @@ export type Room = {
   code: RoomCode;
   players: string[];              // socket ids in seat order
   state: GameState | null;        // null until game started
-  config: Partial<Config>;
+  config: Config;
 };
 
 const rooms = new Map<RoomCode, Room>();
+const HIDDEN_TILE: Tile = { high: -1, low: -1 };
+
+function assertRoomPlayer(room: Room, socketId: string): void {
+  if (!room.players.includes(socketId)) {
+    throw new Error("Not a player in this room.");
+  }
+}
+
+function readIntegerConfig(
+  config: Partial<Config>,
+  key: keyof Pick<
+    Config,
+    "maxPips" | "tilesPerPlayer" | "deadTileCount" | "scoringMultiple" | "winningScore"
+  >,
+  min: number,
+  max: number
+): number {
+  const value = config[key] ?? DEFAULT_CONFIG[key];
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    !Number.isFinite(value) ||
+    value < min ||
+    value > max
+  ) {
+    throw new Error(`Invalid ${key}.`);
+  }
+  return value;
+}
+
+function readEnumConfig<T extends string>(
+  config: Partial<Config>,
+  key: keyof Pick<Config, "blockedHandRule" | "endHandBonus">,
+  allowed: readonly T[]
+): T {
+  const value = config[key] ?? DEFAULT_CONFIG[key];
+  if (!allowed.includes(value as T)) {
+    throw new Error(`Invalid ${key}.`);
+  }
+  return value as T;
+}
+
+function normalizeConfig(config: Partial<Config> = {}): Config {
+  const cfg: Config = {
+    maxPips: readIntegerConfig(config, "maxPips", 0, 12),
+    tilesPerPlayer: readIntegerConfig(config, "tilesPerPlayer", 1, 20),
+    deadTileCount: readIntegerConfig(config, "deadTileCount", 0, 100),
+    scoringMultiple: readIntegerConfig(config, "scoringMultiple", 1, 100),
+    blockedHandRule: readEnumConfig(config, "blockedHandRule", [
+      "lowestPips",
+      "noScore",
+    ]),
+    endHandBonus: readEnumConfig(config, "endHandBonus", [
+      "sumOpponentPenalties",
+      "none",
+    ]),
+    winningScore: readIntegerConfig(config, "winningScore", 1, 1000),
+  };
+
+  const total = totalTilesInSet(cfg.maxPips);
+  const needed = cfg.tilesPerPlayer * 2 + cfg.deadTileCount;
+  if (needed > total) {
+    throw new Error(
+      `Config impossible: 2 players × ${cfg.tilesPerPlayer} tiles + ` +
+      `${cfg.deadTileCount} dead tiles = ${needed}, but a double-${cfg.maxPips} ` +
+      `set only has ${total} tiles.`
+    );
+  }
+
+  return cfg;
+}
+
+function hiddenTiles(count: number): Tile[] {
+  return Array.from({ length: count }, () => ({ ...HIDDEN_TILE }));
+}
 
 function makeCode(len = 5): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -40,7 +124,7 @@ export function createRoom(
     code,
     players: [hostSocketId],
     state: null,
-    config,
+    config: normalizeConfig(config),
   };
 
   rooms.set(code, room);
@@ -67,21 +151,18 @@ export function getRoom(code: string): Room {
   return room;
 }
 
-export function startGame(code: string): Room {
+export function startGame(code: string, socketId: string): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
 
   if (room.players.length !== 2) {
     throw new Error("Need exactly 2 players to start.");
   }
 
-  // Defensive: If game is in a stale state (handOver but not gameOver), allow restart
-  // This handles edge cases where the room got stuck
-  if (room.state && !room.state.gameOver && !room.state.handOver) {
-    // Game is actively in progress - don't allow restart
+  if (room.state && !room.state.gameOver) {
     throw new Error("Game is already in progress.");
   }
 
-  // Create fresh game state (either first start or restart after stale state)
   const state0 = createInitialState(room.players, room.config);
   const state1 = startNewHand(state0);
 
@@ -96,8 +177,9 @@ export function startGame(code: string): Room {
   return room;
 }
 
-export function nextHand(code: string): Room {
+export function nextHand(code: string, socketId: string): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
   if (!room.state) throw new Error("Game not started.");
 
   if (!room.state.handOver) {
@@ -134,6 +216,7 @@ export function act(
   action: ActionPayload
 ): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
   if (!room.state) throw new Error("Game not started.");
 
   let state = room.state;
@@ -194,6 +277,7 @@ export function act(
 export function getRoomLegalMoves(code: string, playerId: string) {
   const room = getRoom(code);
   if (!room.state) return [];
+  if (!room.players.includes(playerId)) return [];
 
   const currentId = room.state.playerIds[room.state.currentPlayerIndex];
   if (currentId !== playerId) return [];
@@ -205,7 +289,30 @@ export function getRoomLegalMoves(code: string, playerId: string) {
 export function getRoomCanDraw(code: string, playerId: string): boolean {
   const room = getRoom(code);
   if (!room.state) return false;
+  if (!room.players.includes(playerId)) return false;
   return canDraw(room.state, playerId);
+}
+
+export function getVisibleGameState(code: string, playerId: string): GameState {
+  const room = getRoom(code);
+  assertRoomPlayer(room, playerId);
+  if (!room.state) throw new Error("Game not started.");
+
+  const players: Record<string, PlayerState> = {};
+  for (const id of room.state.playerIds) {
+    const player = room.state.players[id];
+    players[id] =
+      id === playerId
+        ? player
+        : { ...player, hand: hiddenTiles(player.hand.length) };
+  }
+
+  return {
+    ...room.state,
+    players,
+    boneyard: hiddenTiles(room.state.boneyard.length),
+    deadTiles: hiddenTiles(room.state.deadTiles.length),
+  };
 }
 
 // Expose getOpenEnds for client to know valid placements
