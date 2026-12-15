@@ -9,8 +9,55 @@ exports.act = act;
 exports.getRoomLegalMoves = getRoomLegalMoves;
 exports.getRoomCanDraw = getRoomCanDraw;
 exports.getRoomOpenEnds = getRoomOpenEnds;
+exports.getVisibleGameState = getVisibleGameState;
 const engine_1 = require("./game/engine");
 const rooms = new Map();
+function requireIntegerInRange(value, name, min, max) {
+    if (!Number.isInteger(value) || value < min || value > max) {
+        throw new Error(`Invalid ${name}.`);
+    }
+    return value;
+}
+function sanitizeConfig(config = {}) {
+    const input = config;
+    const sanitized = {};
+    if ("maxPips" in input) {
+        sanitized.maxPips = requireIntegerInRange(input.maxPips, "maxPips", 1, 12);
+    }
+    if ("tilesPerPlayer" in input) {
+        sanitized.tilesPerPlayer = requireIntegerInRange(input.tilesPerPlayer, "tilesPerPlayer", 1, 20);
+    }
+    if ("deadTileCount" in input) {
+        sanitized.deadTileCount = requireIntegerInRange(input.deadTileCount, "deadTileCount", 0, 100);
+    }
+    if ("scoringMultiple" in input) {
+        sanitized.scoringMultiple = requireIntegerInRange(input.scoringMultiple, "scoringMultiple", 1, 20);
+    }
+    if ("winningScore" in input) {
+        sanitized.winningScore = requireIntegerInRange(input.winningScore, "winningScore", 1, 10000);
+    }
+    if ("blockedHandRule" in input) {
+        if (input.blockedHandRule !== "lowestPips" && input.blockedHandRule !== "noScore") {
+            throw new Error("Invalid blockedHandRule.");
+        }
+        sanitized.blockedHandRule = input.blockedHandRule;
+    }
+    if ("endHandBonus" in input) {
+        if (input.endHandBonus !== "sumOpponentPenalties" && input.endHandBonus !== "none") {
+            throw new Error("Invalid endHandBonus.");
+        }
+        sanitized.endHandBonus = input.endHandBonus;
+    }
+    return sanitized;
+}
+function requireRoomPlayer(room, socketId) {
+    if (!room.players.includes(socketId)) {
+        throw new Error("Only room players may perform this action.");
+    }
+}
+function hiddenTile() {
+    return { high: -1, low: -1 };
+}
 function makeCode(len = 5) {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let s = "";
@@ -27,7 +74,7 @@ function createRoom(hostSocketId, config = {}) {
         code,
         players: [hostSocketId],
         state: null,
-        config,
+        config: sanitizeConfig(config),
     };
     rooms.set(code, room);
     return room;
@@ -50,18 +97,15 @@ function getRoom(code) {
         throw new Error("Room not found.");
     return room;
 }
-function startGame(code) {
+function startGame(code, socketId) {
     const room = getRoom(code);
+    requireRoomPlayer(room, socketId);
     if (room.players.length !== 2) {
         throw new Error("Need exactly 2 players to start.");
     }
-    // Defensive: If game is in a stale state (handOver but not gameOver), allow restart
-    // This handles edge cases where the room got stuck
-    if (room.state && !room.state.gameOver && !room.state.handOver) {
-        // Game is actively in progress - don't allow restart
+    if (room.state && !room.state.gameOver) {
         throw new Error("Game is already in progress.");
     }
-    // Create fresh game state (either first start or restart after stale state)
     const state0 = (0, engine_1.createInitialState)(room.players, room.config);
     const state1 = (0, engine_1.startNewHand)(state0);
     // Auto-draw for starting player until they can open
@@ -70,8 +114,9 @@ function startGame(code) {
     room.state = state2;
     return room;
 }
-function nextHand(code) {
+function nextHand(code, socketId) {
     const room = getRoom(code);
+    requireRoomPlayer(room, socketId);
     if (!room.state)
         throw new Error("Game not started.");
     if (!room.state.handOver) {
@@ -90,6 +135,7 @@ function nextHand(code) {
 }
 function act(code, socketId, action) {
     const room = getRoom(code);
+    requireRoomPlayer(room, socketId);
     if (!room.state)
         throw new Error("Game not started.");
     let state = room.state;
@@ -160,5 +206,20 @@ function getRoomOpenEnds(code) {
     if (!room.state)
         return [];
     return (0, engine_1.getOpenEnds)(room.state.board);
+}
+function getVisibleGameState(state, playerId) {
+    const visiblePlayers = Object.fromEntries(Object.entries(state.players).map(([id, player]) => [
+        id,
+        {
+            ...player,
+            hand: id === playerId ? player.hand : player.hand.map(hiddenTile),
+        },
+    ]));
+    return {
+        ...state,
+        players: visiblePlayers,
+        boneyard: state.boneyard.map(hiddenTile),
+        deadTiles: state.deadTiles.map(hiddenTile),
+    };
 }
 //# sourceMappingURL=rooms.js.map

@@ -1,4 +1,4 @@
-import { GameState, Config, PlacementPosition, Move } from "./game/types";
+import { GameState, Config, PlacementPosition, Move, Tile } from "./game/types";
 import {
   createInitialState,
   startNewHand,
@@ -20,6 +20,67 @@ export type Room = {
 
 const rooms = new Map<RoomCode, Room>();
 
+type MutablePartialConfig = {
+  -readonly [K in keyof Config]?: Config[K];
+};
+
+function requireIntegerInRange(
+  value: unknown,
+  name: keyof Config,
+  min: number,
+  max: number
+): number {
+  if (!Number.isInteger(value) || (value as number) < min || (value as number) > max) {
+    throw new Error(`Invalid ${name}.`);
+  }
+  return value as number;
+}
+
+function sanitizeConfig(config: Partial<Config> = {}): Partial<Config> {
+  const input = config as Record<string, unknown>;
+  const sanitized: MutablePartialConfig = {};
+
+  if ("maxPips" in input) {
+    sanitized.maxPips = requireIntegerInRange(input.maxPips, "maxPips", 1, 12);
+  }
+  if ("tilesPerPlayer" in input) {
+    sanitized.tilesPerPlayer = requireIntegerInRange(input.tilesPerPlayer, "tilesPerPlayer", 1, 20);
+  }
+  if ("deadTileCount" in input) {
+    sanitized.deadTileCount = requireIntegerInRange(input.deadTileCount, "deadTileCount", 0, 100);
+  }
+  if ("scoringMultiple" in input) {
+    sanitized.scoringMultiple = requireIntegerInRange(input.scoringMultiple, "scoringMultiple", 1, 20);
+  }
+  if ("winningScore" in input) {
+    sanitized.winningScore = requireIntegerInRange(input.winningScore, "winningScore", 1, 10000);
+  }
+  if ("blockedHandRule" in input) {
+    if (input.blockedHandRule !== "lowestPips" && input.blockedHandRule !== "noScore") {
+      throw new Error("Invalid blockedHandRule.");
+    }
+    sanitized.blockedHandRule = input.blockedHandRule;
+  }
+  if ("endHandBonus" in input) {
+    if (input.endHandBonus !== "sumOpponentPenalties" && input.endHandBonus !== "none") {
+      throw new Error("Invalid endHandBonus.");
+    }
+    sanitized.endHandBonus = input.endHandBonus;
+  }
+
+  return sanitized;
+}
+
+function requireRoomPlayer(room: Room, socketId: string): void {
+  if (!room.players.includes(socketId)) {
+    throw new Error("Only room players may perform this action.");
+  }
+}
+
+function hiddenTile(): Tile {
+  return { high: -1, low: -1 };
+}
+
 function makeCode(len = 5): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let s = "";
@@ -40,7 +101,7 @@ export function createRoom(
     code,
     players: [hostSocketId],
     state: null,
-    config,
+    config: sanitizeConfig(config),
   };
 
   rooms.set(code, room);
@@ -67,21 +128,18 @@ export function getRoom(code: string): Room {
   return room;
 }
 
-export function startGame(code: string): Room {
+export function startGame(code: string, socketId: string): Room {
   const room = getRoom(code);
+  requireRoomPlayer(room, socketId);
 
   if (room.players.length !== 2) {
     throw new Error("Need exactly 2 players to start.");
   }
 
-  // Defensive: If game is in a stale state (handOver but not gameOver), allow restart
-  // This handles edge cases where the room got stuck
-  if (room.state && !room.state.gameOver && !room.state.handOver) {
-    // Game is actively in progress - don't allow restart
+  if (room.state && !room.state.gameOver) {
     throw new Error("Game is already in progress.");
   }
 
-  // Create fresh game state (either first start or restart after stale state)
   const state0 = createInitialState(room.players, room.config);
   const state1 = startNewHand(state0);
 
@@ -96,8 +154,9 @@ export function startGame(code: string): Room {
   return room;
 }
 
-export function nextHand(code: string): Room {
+export function nextHand(code: string, socketId: string): Room {
   const room = getRoom(code);
+  requireRoomPlayer(room, socketId);
   if (!room.state) throw new Error("Game not started.");
 
   if (!room.state.handOver) {
@@ -134,6 +193,7 @@ export function act(
   action: ActionPayload
 ): Room {
   const room = getRoom(code);
+  requireRoomPlayer(room, socketId);
   if (!room.state) throw new Error("Game not started.");
 
   let state = room.state;
@@ -213,4 +273,23 @@ export function getRoomOpenEnds(code: string) {
   const room = getRoom(code);
   if (!room.state) return [];
   return getOpenEnds(room.state.board);
+}
+
+export function getVisibleGameState(state: GameState, playerId: string): GameState {
+  const visiblePlayers = Object.fromEntries(
+    Object.entries(state.players).map(([id, player]) => [
+      id,
+      {
+        ...player,
+        hand: id === playerId ? player.hand : player.hand.map(hiddenTile),
+      },
+    ])
+  ) as Record<string, GameState["players"][string]>;
+
+  return {
+    ...state,
+    players: visiblePlayers,
+    boneyard: state.boneyard.map(hiddenTile),
+    deadTiles: state.deadTiles.map(hiddenTile),
+  };
 }
