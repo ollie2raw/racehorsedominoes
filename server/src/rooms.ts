@@ -1,4 +1,4 @@
-import { GameState, Config, PlacementPosition, Move } from "./game/types";
+import { GameState, Config, PlacementPosition, Move, PlayerState, Tile } from "./game/types";
 import {
   createInitialState,
   startNewHand,
@@ -20,6 +20,60 @@ export type Room = {
 
 const rooms = new Map<RoomCode, Room>();
 
+const CONFIG_NUMBER_LIMITS = {
+  maxPips: { min: 0, max: 12 },
+  tilesPerPlayer: { min: 1, max: 28 },
+  deadTileCount: { min: 0, max: 28 },
+  scoringMultiple: { min: 1, max: 100 },
+  winningScore: { min: 1, max: 10000 },
+} as const;
+
+const BLOCKED_HAND_RULES = new Set<Config["blockedHandRule"]>(["lowestPips", "noScore"]);
+const END_HAND_BONUSES = new Set<Config["endHandBonus"]>(["sumOpponentPenalties", "none"]);
+
+function assertIntegerInRange(
+  key: keyof typeof CONFIG_NUMBER_LIMITS,
+  value: unknown
+): void {
+  const { min, max } = CONFIG_NUMBER_LIMITS[key];
+  if (!Number.isInteger(value) || (value as number) < min || (value as number) > max) {
+    throw new Error(`${key} must be an integer between ${min} and ${max}.`);
+  }
+}
+
+function validateRoomConfig(config: Partial<Config>): void {
+  const values = config as Record<string, unknown>;
+  for (const key of Object.keys(CONFIG_NUMBER_LIMITS) as Array<keyof typeof CONFIG_NUMBER_LIMITS>) {
+    if (values[key] !== undefined) {
+      assertIntegerInRange(key, values[key]);
+    }
+  }
+
+  if (
+    values.blockedHandRule !== undefined &&
+    !BLOCKED_HAND_RULES.has(values.blockedHandRule as Config["blockedHandRule"])
+  ) {
+    throw new Error("blockedHandRule must be one of: lowestPips, noScore.");
+  }
+
+  if (
+    values.endHandBonus !== undefined &&
+    !END_HAND_BONUSES.has(values.endHandBonus as Config["endHandBonus"])
+  ) {
+    throw new Error("endHandBonus must be one of: sumOpponentPenalties, none.");
+  }
+}
+
+function assertRoomPlayer(room: Room, socketId: string): void {
+  if (!room.players.includes(socketId)) {
+    throw new Error("Socket is not a player in this room.");
+  }
+}
+
+function hiddenTiles(tiles: readonly Tile[]): Tile[] {
+  return tiles.map(() => ({ high: -1, low: -1 }));
+}
+
 function makeCode(len = 5): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let s = "";
@@ -33,6 +87,8 @@ export function createRoom(
   hostSocketId: string,
   config: Partial<Config> = {}
 ): Room {
+  validateRoomConfig(config);
+
   let code = makeCode();
   while (rooms.has(code)) code = makeCode();
 
@@ -67,21 +123,37 @@ export function getRoom(code: string): Room {
   return room;
 }
 
-export function startGame(code: string): Room {
+export function getVisibleGameState(state: GameState, viewerId: string): GameState {
+  const players: Record<string, PlayerState> = {};
+  for (const playerId of state.playerIds) {
+    const player = state.players[playerId];
+    players[playerId] = {
+      ...player,
+      hand: playerId === viewerId ? [...player.hand] : hiddenTiles(player.hand),
+    };
+  }
+
+  return {
+    ...state,
+    players,
+    boneyard: hiddenTiles(state.boneyard),
+    deadTiles: hiddenTiles(state.deadTiles),
+  };
+}
+
+export function startGame(code: string, socketId: string): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
 
   if (room.players.length !== 2) {
     throw new Error("Need exactly 2 players to start.");
   }
 
-  // Defensive: If game is in a stale state (handOver but not gameOver), allow restart
-  // This handles edge cases where the room got stuck
-  if (room.state && !room.state.gameOver && !room.state.handOver) {
-    // Game is actively in progress - don't allow restart
+  if (room.state && !room.state.gameOver) {
     throw new Error("Game is already in progress.");
   }
 
-  // Create fresh game state (either first start or restart after stale state)
+  // Create fresh game state for the first hand, or a new match after game over.
   const state0 = createInitialState(room.players, room.config);
   const state1 = startNewHand(state0);
 
@@ -96,8 +168,9 @@ export function startGame(code: string): Room {
   return room;
 }
 
-export function nextHand(code: string): Room {
+export function nextHand(code: string, socketId: string): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
   if (!room.state) throw new Error("Game not started.");
 
   if (!room.state.handOver) {
