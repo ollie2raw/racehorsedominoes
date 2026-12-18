@@ -1,6 +1,7 @@
 import { GameState, Config, PlacementPosition, Move } from "./game/types";
 import {
   createInitialState,
+  normalizeConfig,
   startNewHand,
   drawUntilPlayableOrEmpty,
   applyMove,
@@ -15,7 +16,7 @@ export type Room = {
   code: RoomCode;
   players: string[];              // socket ids in seat order
   state: GameState | null;        // null until game started
-  config: Partial<Config>;
+  config: Config;
 };
 
 const rooms = new Map<RoomCode, Room>();
@@ -33,6 +34,7 @@ export function createRoom(
   hostSocketId: string,
   config: Partial<Config> = {}
 ): Room {
+  const normalizedConfig = normalizeConfig(config);
   let code = makeCode();
   while (rooms.has(code)) code = makeCode();
 
@@ -40,7 +42,7 @@ export function createRoom(
     code,
     players: [hostSocketId],
     state: null,
-    config,
+    config: normalizedConfig,
   };
 
   rooms.set(code, room);
@@ -67,21 +69,51 @@ export function getRoom(code: string): Room {
   return room;
 }
 
-export function startGame(code: string): Room {
+function assertRoomPlayer(room: Room, socketId: string): void {
+  if (!room.players.includes(socketId)) {
+    throw new Error("Socket is not a player in this room.");
+  }
+}
+
+export function getVisibleGameState(state: GameState, viewerId: string): GameState {
+  if (!state.playerIds.includes(viewerId)) {
+    throw new Error("Socket is not a player in this room.");
+  }
+
+  const hiddenTiles = (count: number) =>
+    Array.from({ length: count }, () => ({ high: -1, low: -1 }));
+
+  const players = Object.fromEntries(
+    Object.entries(state.players).map(([playerId, player]) => [
+      playerId,
+      {
+        ...player,
+        hand: playerId === viewerId ? player.hand : hiddenTiles(player.hand.length),
+      },
+    ])
+  ) as GameState["players"];
+
+  return {
+    ...state,
+    players,
+    boneyard: hiddenTiles(state.boneyard.length),
+    deadTiles: hiddenTiles(state.deadTiles.length),
+  };
+}
+
+export function startGame(code: string, socketId: string): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
 
   if (room.players.length !== 2) {
     throw new Error("Need exactly 2 players to start.");
   }
 
-  // Defensive: If game is in a stale state (handOver but not gameOver), allow restart
-  // This handles edge cases where the room got stuck
-  if (room.state && !room.state.gameOver && !room.state.handOver) {
-    // Game is actively in progress - don't allow restart
+  if (room.state && !room.state.gameOver) {
     throw new Error("Game is already in progress.");
   }
 
-  // Create fresh game state (either first start or restart after stale state)
+  // Create fresh game state for the first hand or a new match after game over.
   const state0 = createInitialState(room.players, room.config);
   const state1 = startNewHand(state0);
 
@@ -96,8 +128,9 @@ export function startGame(code: string): Room {
   return room;
 }
 
-export function nextHand(code: string): Room {
+export function nextHand(code: string, socketId: string): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
   if (!room.state) throw new Error("Game not started.");
 
   if (!room.state.handOver) {
@@ -134,6 +167,7 @@ export function act(
   action: ActionPayload
 ): Room {
   const room = getRoom(code);
+  assertRoomPlayer(room, socketId);
   if (!room.state) throw new Error("Game not started.");
 
   let state = room.state;
