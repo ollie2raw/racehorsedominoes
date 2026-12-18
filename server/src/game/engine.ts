@@ -95,6 +95,45 @@ function isGoingOutIllegal(
   return false;
 }
 
+const CONFIG_LIMITS = {
+  maxPips: { min: 0, max: 12 },
+  tilesPerPlayer: { min: 1, max: 20 },
+  deadTileCount: { min: 0, max: 50 },
+  scoringMultiple: { min: 1, max: 100 },
+  winningScore: { min: 1, max: 10_000 },
+} as const;
+
+function assertIntegerInRange(
+  cfg: Config,
+  key: keyof typeof CONFIG_LIMITS
+): void {
+  const value = cfg[key];
+  const { min, max } = CONFIG_LIMITS[key];
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid config: ${key} must be an integer between ${min} and ${max}.`);
+  }
+}
+
+export function normalizeConfig(config?: Partial<Config>): Config {
+  const cfg: Config = { ...DEFAULT_CONFIG, ...config };
+
+  assertIntegerInRange(cfg, 'maxPips');
+  assertIntegerInRange(cfg, 'tilesPerPlayer');
+  assertIntegerInRange(cfg, 'deadTileCount');
+  assertIntegerInRange(cfg, 'scoringMultiple');
+  assertIntegerInRange(cfg, 'winningScore');
+
+  if (cfg.blockedHandRule !== 'lowestPips' && cfg.blockedHandRule !== 'noScore') {
+    throw new Error('Invalid config: blockedHandRule must be lowestPips or noScore.');
+  }
+
+  if (cfg.endHandBonus !== 'sumOpponentPenalties' && cfg.endHandBonus !== 'none') {
+    throw new Error('Invalid config: endHandBonus must be sumOpponentPenalties or none.');
+  }
+
+  return cfg;
+}
+
 function validateConfig(playerCount: number, cfg: Config): void {
   const total = totalTilesInSet(cfg.maxPips);
   const needed = playerCount * cfg.tilesPerPlayer + cfg.deadTileCount;
@@ -256,7 +295,7 @@ export function createInitialState(
     throw new Error('Dominoes requires 2–4 players.');
   }
 
-  const cfg: Config = { ...DEFAULT_CONFIG, ...config };
+  const cfg = normalizeConfig(config);
   validateConfig(players.length, cfg);
 
   const playerStates: Record<string, PlayerState> = {};
