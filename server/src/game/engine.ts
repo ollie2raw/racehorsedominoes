@@ -96,6 +96,28 @@ function isGoingOutIllegal(
 }
 
 function validateConfig(playerCount: number, cfg: Config): void {
+  if (!Number.isInteger(cfg.maxPips) || cfg.maxPips < 0 || cfg.maxPips > 12) {
+    throw new Error('Invalid maxPips: expected an integer between 0 and 12.');
+  }
+  if (!Number.isInteger(cfg.tilesPerPlayer) || cfg.tilesPerPlayer < 1 || cfg.tilesPerPlayer > 21) {
+    throw new Error('Invalid tilesPerPlayer: expected an integer between 1 and 21.');
+  }
+  if (!Number.isInteger(cfg.deadTileCount) || cfg.deadTileCount < 0) {
+    throw new Error('Invalid deadTileCount: expected a non-negative integer.');
+  }
+  if (!Number.isInteger(cfg.scoringMultiple) || cfg.scoringMultiple < 1) {
+    throw new Error('Invalid scoringMultiple: expected a positive integer.');
+  }
+  if (!Number.isFinite(cfg.winningScore) || cfg.winningScore < 1) {
+    throw new Error('Invalid winningScore: expected a positive number.');
+  }
+  if (cfg.blockedHandRule !== 'lowestPips' && cfg.blockedHandRule !== 'noScore') {
+    throw new Error('Invalid blockedHandRule.');
+  }
+  if (cfg.endHandBonus !== 'sumOpponentPenalties' && cfg.endHandBonus !== 'none') {
+    throw new Error('Invalid endHandBonus.');
+  }
+
   const total = totalTilesInSet(cfg.maxPips);
   const needed = playerCount * cfg.tilesPerPlayer + cfg.deadTileCount;
   if (needed > total) {
