@@ -3,14 +3,43 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.createRoom = createRoom;
 exports.joinRoom = joinRoom;
 exports.getRoom = getRoom;
+exports.getVisibleGameState = getVisibleGameState;
 exports.startGame = startGame;
 exports.nextHand = nextHand;
 exports.act = act;
 exports.getRoomLegalMoves = getRoomLegalMoves;
 exports.getRoomCanDraw = getRoomCanDraw;
 exports.getRoomOpenEnds = getRoomOpenEnds;
+const types_1 = require("./game/types");
 const engine_1 = require("./game/engine");
 const rooms = new Map();
+const HIDDEN_TILE = { high: -1, low: -1 };
+function assertIntegerInRange(name, value, min, max) {
+    if (typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < min ||
+        value > max) {
+        throw new Error(`Invalid ${name}.`);
+    }
+}
+function validateRoomConfig(config) {
+    if (config === null || typeof config !== "object" || Array.isArray(config)) {
+        throw new Error("Invalid config.");
+    }
+    const cfg = { ...types_1.DEFAULT_CONFIG, ...config };
+    assertIntegerInRange("maxPips", cfg.maxPips, 0, 12);
+    assertIntegerInRange("tilesPerPlayer", cfg.tilesPerPlayer, 1, 20);
+    assertIntegerInRange("deadTileCount", cfg.deadTileCount, 0, 100);
+    assertIntegerInRange("scoringMultiple", cfg.scoringMultiple, 1, 50);
+    assertIntegerInRange("winningScore", cfg.winningScore, 1, 10000);
+    if (!["lowestPips", "noScore"].includes(cfg.blockedHandRule)) {
+        throw new Error("Invalid blockedHandRule.");
+    }
+    if (!["sumOpponentPenalties", "none"].includes(cfg.endHandBonus)) {
+        throw new Error("Invalid endHandBonus.");
+    }
+    return config;
+}
 function makeCode(len = 5) {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let s = "";
@@ -20,6 +49,7 @@ function makeCode(len = 5) {
     return s;
 }
 function createRoom(hostSocketId, config = {}) {
+    const safeConfig = validateRoomConfig(config);
     let code = makeCode();
     while (rooms.has(code))
         code = makeCode();
@@ -27,7 +57,7 @@ function createRoom(hostSocketId, config = {}) {
         code,
         players: [hostSocketId],
         state: null,
-        config,
+        config: safeConfig,
     };
     rooms.set(code, room);
     return room;
@@ -50,18 +80,39 @@ function getRoom(code) {
         throw new Error("Room not found.");
     return room;
 }
-function startGame(code) {
+function getVisibleGameState(state, viewerSocketId) {
+    const players = Object.fromEntries(Object.entries(state.players).map(([playerId, player]) => [
+        playerId,
+        {
+            ...player,
+            hand: playerId === viewerSocketId
+                ? player.hand
+                : player.hand.map(() => HIDDEN_TILE),
+        },
+    ]));
+    return {
+        ...state,
+        players,
+        boneyard: state.boneyard.map(() => HIDDEN_TILE),
+        deadTiles: state.deadTiles.map(() => HIDDEN_TILE),
+    };
+}
+function assertRoomPlayer(room, socketId) {
+    if (!room.players.includes(socketId)) {
+        throw new Error("Only room players can perform this action.");
+    }
+}
+function startGame(code, socketId) {
     const room = getRoom(code);
+    assertRoomPlayer(room, socketId);
     if (room.players.length !== 2) {
         throw new Error("Need exactly 2 players to start.");
     }
-    // Defensive: If game is in a stale state (handOver but not gameOver), allow restart
-    // This handles edge cases where the room got stuck
-    if (room.state && !room.state.gameOver && !room.state.handOver) {
-        // Game is actively in progress - don't allow restart
+    // A hand-over match still carries scores; restarting it would erase progress.
+    if (room.state && !room.state.gameOver) {
         throw new Error("Game is already in progress.");
     }
-    // Create fresh game state (either first start or restart after stale state)
+    // Create fresh game state (either first start or new game after game over)
     const state0 = (0, engine_1.createInitialState)(room.players, room.config);
     const state1 = (0, engine_1.startNewHand)(state0);
     // Auto-draw for starting player until they can open
@@ -70,8 +121,9 @@ function startGame(code) {
     room.state = state2;
     return room;
 }
-function nextHand(code) {
+function nextHand(code, socketId) {
     const room = getRoom(code);
+    assertRoomPlayer(room, socketId);
     if (!room.state)
         throw new Error("Game not started.");
     if (!room.state.handOver) {
@@ -90,6 +142,7 @@ function nextHand(code) {
 }
 function act(code, socketId, action) {
     const room = getRoom(code);
+    assertRoomPlayer(room, socketId);
     if (!room.state)
         throw new Error("Game not started.");
     let state = room.state;
