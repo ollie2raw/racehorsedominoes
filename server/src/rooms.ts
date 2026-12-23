@@ -20,6 +20,8 @@ export type Room = {
 
 const rooms = new Map<RoomCode, Room>();
 
+type IsPlayerConnected = (socketId: string) => boolean;
+
 function makeCode(len = 5): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let s = "";
@@ -47,11 +49,49 @@ export function createRoom(
   return room;
 }
 
-export function joinRoom(code: string, socketId: string): Room {
+function replacePlayerId(state: GameState, previousId: string, nextId: string): GameState {
+  const previousPlayer = state.players[previousId];
+  if (!previousPlayer) return state;
+
+  const { [previousId]: _removed, ...remainingPlayers } = state.players;
+  void _removed;
+
+  return {
+    ...state,
+    playerIds: state.playerIds.map(id => id === previousId ? nextId : id),
+    winnerId: state.winnerId === previousId ? nextId : state.winnerId,
+    players: {
+      ...remainingPlayers,
+      [nextId]: {
+        ...previousPlayer,
+        id: nextId,
+      },
+    },
+  };
+}
+
+export function joinRoom(
+  code: string,
+  socketId: string,
+  isPlayerConnected?: IsPlayerConnected
+): Room {
   const room = rooms.get(code);
   if (!room) throw new Error("Room not found.");
 
   if (!room.players.includes(socketId)) {
+    const disconnectedIndex = isPlayerConnected
+      ? room.players.findIndex(playerId => !isPlayerConnected(playerId))
+      : -1;
+
+    if (disconnectedIndex !== -1) {
+      const previousId = room.players[disconnectedIndex];
+      room.players[disconnectedIndex] = socketId;
+      if (room.state) {
+        room.state = replacePlayerId(room.state, previousId, socketId);
+      }
+      return room;
+    }
+
     if (room.players.length >= 2) {
       throw new Error("Room is full (v1 supports 2 players).");
     }

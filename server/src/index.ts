@@ -86,11 +86,16 @@ io.on("connection", (socket: Socket) => {
     const roomCode = String(code).trim().toUpperCase();
     console.log(`[room:join] socket=${socket.id}, code=${roomCode}`);
     try {
-      const room = joinRoom(roomCode, socket.id);
+      const room = joinRoom(roomCode, socket.id, playerId =>
+        Boolean(io.sockets.sockets.get(playerId)?.connected)
+      );
       socket.join(room.code);
       io.to(room.code).emit("room:update", { players: room.players });
       console.log(`[room:join] joined room=${room.code}, players=${room.players.length}`);
       cb({ ok: true, roomCode: room.code, you: socket.id, players: room.players, state: room.state });
+      if (room.state) {
+        broadcastStateUpdate(room.code);
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "unknown error";
       console.log(`[room:join] ERROR: ${message}`);
