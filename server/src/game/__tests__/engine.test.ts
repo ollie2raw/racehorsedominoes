@@ -59,6 +59,20 @@ describe("Racehorse Engine Core Rules", () => {
     expect(total).toBe(28);
   });
 
+  it("rejects unsafe config values before dealing tiles", () => {
+    expect(() => createInitialState(["A", "B"], { maxPips: 1000 })).toThrow(/maxPips/i);
+    expect(() => createInitialState(["A", "B"], { tilesPerPlayer: 0 })).toThrow(/tilesPerPlayer/i);
+    expect(() => createInitialState(["A", "B"], { deadTileCount: -1 })).toThrow(/deadTileCount/i);
+    expect(() => createInitialState(["A", "B"], { scoringMultiple: 0 })).toThrow(/scoringMultiple/i);
+    expect(() => createInitialState(["A", "B"], { winningScore: 0 })).toThrow(/winningScore/i);
+    expect(() =>
+      createInitialState(["A", "B"], { blockedHandRule: "bad" as any })
+    ).toThrow(/blockedHandRule/i);
+    expect(() =>
+      createInitialState(["A", "B"], { endHandBonus: "bad" as any })
+    ).toThrow(/endHandBonus/i);
+  });
+
   it("last-tile double is legal and forces draw when boneyard has tiles", () => {
     const state = setupState({
       board: {

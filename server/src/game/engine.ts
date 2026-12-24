@@ -96,6 +96,30 @@ function isGoingOutIllegal(
 }
 
 function validateConfig(playerCount: number, cfg: Config): void {
+  const requireIntInRange = (
+    name: string,
+    value: number,
+    min: number,
+    max: number
+  ) => {
+    if (!Number.isInteger(value) || value < min || value > max) {
+      throw new Error(`${name} must be an integer from ${min} to ${max}.`);
+    }
+  };
+
+  requireIntInRange('maxPips', cfg.maxPips, 0, 12);
+  requireIntInRange('tilesPerPlayer', cfg.tilesPerPlayer, 1, 20);
+  requireIntInRange('deadTileCount', cfg.deadTileCount, 0, 20);
+  requireIntInRange('scoringMultiple', cfg.scoringMultiple, 1, 50);
+  requireIntInRange('winningScore', cfg.winningScore, 1, 1000);
+
+  if (!['lowestPips', 'noScore'].includes(cfg.blockedHandRule)) {
+    throw new Error('blockedHandRule must be lowestPips or noScore.');
+  }
+  if (!['sumOpponentPenalties', 'none'].includes(cfg.endHandBonus)) {
+    throw new Error('endHandBonus must be sumOpponentPenalties or none.');
+  }
+
   const total = totalTilesInSet(cfg.maxPips);
   const needed = playerCount * cfg.tilesPerPlayer + cfg.deadTileCount;
   if (needed > total) {
