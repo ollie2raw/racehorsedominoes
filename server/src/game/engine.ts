@@ -96,6 +96,50 @@ function isGoingOutIllegal(
 }
 
 function validateConfig(playerCount: number, cfg: Config): void {
+  if (!Number.isInteger(cfg.maxPips) || cfg.maxPips < 0 || cfg.maxPips > 12) {
+    throw new Error('Invalid config: maxPips must be an integer between 0 and 12.');
+  }
+  if (
+    !Number.isInteger(cfg.tilesPerPlayer) ||
+    cfg.tilesPerPlayer < 1 ||
+    cfg.tilesPerPlayer > 50
+  ) {
+    throw new Error('Invalid config: tilesPerPlayer must be an integer between 1 and 50.');
+  }
+  if (
+    !Number.isInteger(cfg.deadTileCount) ||
+    cfg.deadTileCount < 0 ||
+    cfg.deadTileCount > 50
+  ) {
+    throw new Error('Invalid config: deadTileCount must be an integer between 0 and 50.');
+  }
+  if (
+    !Number.isInteger(cfg.scoringMultiple) ||
+    cfg.scoringMultiple < 1 ||
+    cfg.scoringMultiple > 100
+  ) {
+    throw new Error('Invalid config: scoringMultiple must be an integer between 1 and 100.');
+  }
+  if (
+    cfg.blockedHandRule !== 'lowestPips' &&
+    cfg.blockedHandRule !== 'noScore'
+  ) {
+    throw new Error('Invalid config: blockedHandRule is not supported.');
+  }
+  if (
+    cfg.endHandBonus !== 'sumOpponentPenalties' &&
+    cfg.endHandBonus !== 'none'
+  ) {
+    throw new Error('Invalid config: endHandBonus is not supported.');
+  }
+  if (
+    !Number.isInteger(cfg.winningScore) ||
+    cfg.winningScore < 1 ||
+    cfg.winningScore > 10000
+  ) {
+    throw new Error('Invalid config: winningScore must be an integer between 1 and 10000.');
+  }
+
   const total = totalTilesInSet(cfg.maxPips);
   const needed = playerCount * cfg.tilesPerPlayer + cfg.deadTileCount;
   if (needed > total) {
